@@ -1,0 +1,394 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Water Tank — SVG Visualizer</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    :root{
+      --bar-color: #ffdd57;   /* yellow */
+      --water-color: #2b8cff; /* blue */
+      --grid-color: #e6e6e6;  /* light grid */
+      --bg: #ffffff;
+      --text: #222;
+      --muted: #666;
+    }
+    html,body{
+      height:100%;
+      margin:0;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+      color:var(--text);
+      background:var(--bg);
+      display:flex;
+      justify-content:center;
+      align-items:flex-start;
+      padding:24px;
+      box-sizing:border-box;
+    }
+    .container{
+      max-width:980px;
+      width:100%;
+      box-shadow: 0 6px 22px rgba(20,20,40,0.06);
+      border-radius:8px;
+      padding:18px;
+      background:#fafafa;
+    }
+    h1{ margin:0 0 8px 0; font-size:20px; }
+    p.muted { margin:0 0 12px 0; color:var(--muted); font-size:13px; }
+
+    .controls{
+      display:flex;
+      gap:8px;
+      align-items:center;
+      margin-bottom:12px;
+      flex-wrap:wrap;
+    }
+    input[type="text"]{
+      width:520px;
+      padding:8px 10px;
+      border-radius:6px;
+      border:1px solid #ddd;
+      background:white;
+      font-family:monospace;
+      font-size:13px;
+    }
+    button {
+      padding:9px 12px;
+      border-radius:6px;
+      border:0;
+      background:#1f6feb;
+      color:white;
+      cursor:pointer;
+      font-weight:600;
+    }
+    button.secondary{
+      background:#6b7280;
+    }
+    .status{
+      margin-top:12px;
+      display:flex;
+      gap:16px;
+      align-items:center;
+      flex-wrap:wrap;
+    }
+    .stat{
+      background:white;
+      border-radius:6px;
+      padding:8px 12px;
+      border:1px solid #eee;
+      font-weight:600;
+    }
+    .svg-wrap{
+      margin-top:16px;
+      background:white;
+      padding:14px;
+      border-radius:6px;
+      border:1px solid #eee;
+    }
+    .credits { margin-top:10px; font-size:12px; color:var(--muted); }
+    .example-btns{ display:flex; gap:8px; }
+  </style>
+</head>
+<body>
+  <div class="container" role="main">
+    <h1>Water Tank — SVG Visualizer</h1>
+    <p class="muted">Paste an array of non-negative integers (e.g. <code>[0,4,0,0,0,6,0,6,4,0]</code>) and press Render. 
+    The SVG will show blocks (yellow) and trapped water (blue). Total units of water displayed below. :contentReference[oaicite:1]{index=1}</p>
+
+    <div class="controls" aria-label="controls">
+      <input id="arrInput" type="text" placeholder='e.g. [0,4,0,0,0,6,0,6,4,0]' value="[0,4,0,0,0,6,0,6,4,0]" />
+      <button id="renderBtn">Render</button>
+      <button id="clearBtn" class="secondary">Clear</button>
+      <div class="example-btns">
+        <button class="secondary" data-example="[0,1,0,2,1,0,1,3,2,1,2,1]">Leet Example</button>
+        <button class="secondary" data-example="[2,0,2]">Small</button>
+      </div>
+    </div>
+
+    <div class="status" aria-hidden="false">
+      <div class="stat" id="unitsDisplay">Units trapped: —</div>
+      <div class="stat" id="maxHeightDisplay">Max block height: —</div>
+      <div class="stat" id="colsDisplay">Columns: —</div>
+    </div>
+
+    <div class="svg-wrap" id="svgWrap" aria-live="polite">
+      <!-- SVG will be injected here -->
+    </div>
+
+    <p class="credits">Implementation: deterministic O(n) algorithm (two-pass), visualized with SVG rectangles. Copy/paste this file to run locally.</p>
+  </div>
+
+  <script>
+  // --------- Utility functions ---------
+  function parseInput(text) {
+    // allow inputs like: [0,4,0]  or 0,4,0 or space separated
+    try {
+      const trimmed = text.trim();
+      // If it looks like JSON array:
+      if (/^\[.*\]$/.test(trimmed)) {
+        const arr = JSON.parse(trimmed);
+        if (!Array.isArray(arr)) throw new Error('Parsed not array');
+        return arr.map(x => {
+          const v = Number(x);
+          if (!Number.isFinite(v) || v < 0) throw new Error('Heights must be non-negative numbers');
+          return Math.floor(v);
+        });
+      }
+      // fallback: split by commas or spaces
+      const parts = trimmed.split(/[,\\s]+/).filter(Boolean);
+      return parts.map(p => {
+        const v = Number(p);
+        if (!Number.isFinite(v) || v < 0) throw new Error('Heights must be non-negative numbers');
+        return Math.floor(v);
+      });
+    } catch (err) {
+      throw new Error('Invalid input format. Provide array like [0,4,0] or comma-separated numbers.');
+    }
+  }
+
+  // Compute trapped water per position using precomputed leftMax/rightMax arrays
+  // Returns { total, waterAtIndex[], leftMax[], rightMax[] }
+  function computeTrapped(heights) {
+    const n = heights.length;
+    if (n === 0) return { total: 0, waterAtIndex: [], leftMax: [], rightMax: [] };
+
+    const leftMax = new Array(n);
+    const rightMax = new Array(n);
+
+    // leftMax[i] = max height from 0..i
+    let mx = 0;
+    for (let i = 0; i < n; i++) {
+      mx = Math.max(mx, heights[i]);
+      leftMax[i] = mx;
+    }
+
+    // rightMax[i] = max height from i..n-1
+    mx = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      mx = Math.max(mx, heights[i]);
+      rightMax[i] = mx;
+    }
+
+    const waterAtIndex = new Array(n).fill(0);
+    let total = 0;
+    for (let i = 0; i < n; i++) {
+      const minBorder = Math.min(leftMax[i], rightMax[i]);
+      const w = Math.max(0, minBorder - heights[i]);
+      waterAtIndex[i] = w;
+      total += w;
+    }
+
+    return { total, waterAtIndex, leftMax, rightMax };
+  }
+
+  // --------- SVG rendering ---------
+  function renderSVG(heights) {
+    const padding = 16;
+    const columnWidth = 36;   // width of each column (including gap)
+    const columnGap = 6;
+    const n = heights.length;
+    const maxH = Math.max(0, ...heights);
+
+    // visual parameters
+    const unitPx = 20; // px per height unit
+    const svgWidth = padding*2 + n * (columnWidth) ;
+    const svgHeight = padding*2 + (Math.max(maxH, 1) + 3) * unitPx; // extra headroom
+
+    // compute trapped water
+    const { total, waterAtIndex } = computeTrapped(heights);
+
+    // create SVG root
+    const svgNs = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNs, "svg");
+    svg.setAttribute("width", svgWidth);
+    svg.setAttribute("height", svgHeight);
+    svg.setAttribute("viewBox", `0 0 ${svgWidth} ${svgHeight}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `Water tank visualization: ${n} columns, ${total} units trapped`);
+
+    // background rect
+    const bg = document.createElementNS(svgNs, "rect");
+    bg.setAttribute("x", 0);
+    bg.setAttribute("y", 0);
+    bg.setAttribute("width", svgWidth);
+    bg.setAttribute("height", svgHeight);
+    bg.setAttribute("fill", "white");
+    svg.appendChild(bg);
+
+    // draw horizontal grid lines for height units
+    const gridGroup = document.createElementNS(svgNs, "g");
+    gridGroup.setAttribute("class", "grid");
+    for (let level = 0; level <= maxH + 2; level++) {
+      const y = padding + (maxH + 2 - level) * unitPx;
+      const line = document.createElementNS(svgNs, "line");
+      line.setAttribute("x1", padding);
+      line.setAttribute("x2", svgWidth - padding);
+      line.setAttribute("y1", y);
+      line.setAttribute("y2", y);
+      line.setAttribute("stroke", "#eee");
+      line.setAttribute("stroke-width", 1);
+      gridGroup.appendChild(line);
+    }
+    svg.appendChild(gridGroup);
+
+    // draw columns
+    const colsGroup = document.createElementNS(svgNs, "g");
+    colsGroup.setAttribute("class", "columns");
+
+    for (let i = 0; i < n; i++) {
+      const height = heights[i];
+      const water = waterAtIndex[i];
+      const colX = padding + i * columnWidth + columnGap/2;
+      const barInnerWidth = columnWidth - columnGap;
+
+      // bar (solid block)
+      if (height > 0) {
+        const barY = padding + (maxH + 2 - height) * unitPx;
+        const barH = height * unitPx;
+
+        const rect = document.createElementNS(svgNs, "rect");
+        rect.setAttribute("x", colX);
+        rect.setAttribute("y", barY);
+        rect.setAttribute("width", barInnerWidth);
+        rect.setAttribute("height", barH);
+        rect.setAttribute("fill", "var(--bar-color)");
+        rect.setAttribute("stroke", "#caa83a");
+        rect.setAttribute("rx", 3);
+        colsGroup.appendChild(rect);
+      }
+
+      // water (if any)
+      if (water > 0) {
+        const waterTop = padding + (maxH + 2 - (height + water)) * unitPx;
+        const waterH = water * unitPx;
+
+        const wrect = document.createElementNS(svgNs, "rect");
+        wrect.setAttribute("x", colX + 2); // slight inset for nice appearance
+        wrect.setAttribute("y", waterTop);
+        wrect.setAttribute("width", Math.max(0, barInnerWidth - 4));
+        wrect.setAttribute("height", waterH);
+        wrect.setAttribute("fill", "var(--water-color)");
+        wrect.setAttribute("fill-opacity", 0.82);
+        wrect.setAttribute("rx", 2);
+        colsGroup.appendChild(wrect);
+      }
+
+      // column base label line
+      const baseLine = document.createElementNS(svgNs, "line");
+      const yBase = padding + (maxH + 2) * unitPx;
+      baseLine.setAttribute("x1", colX);
+      baseLine.setAttribute("x2", colX + barInnerWidth);
+      baseLine.setAttribute("y1", yBase);
+      baseLine.setAttribute("y2", yBase);
+      baseLine.setAttribute("stroke", "#ddd");
+      colsGroup.appendChild(baseLine);
+
+      // small height number above each column
+      const txt = document.createElementNS(svgNs, "text");
+      txt.setAttribute("x", colX + barInnerWidth/2);
+      txt.setAttribute("y", padding + (maxH + 2 - Math.max(height,0) ) * unitPx - 6);
+      txt.setAttribute("text-anchor", "middle");
+      txt.setAttribute("font-size", "11");
+      txt.setAttribute("fill", "#333");
+      txt.textContent = String(height);
+      colsGroup.appendChild(txt);
+    }
+
+    svg.appendChild(colsGroup);
+
+    // legend and totals
+    const legend = document.createElementNS(svgNs, "g");
+    legend.setAttribute("transform", `translate(${padding}, ${svgHeight - padding + 6})`);
+
+    // small swatches
+    const sw1 = document.createElementNS(svgNs, "rect");
+    sw1.setAttribute("x", 0);
+    sw1.setAttribute("y", -12);
+    sw1.setAttribute("width", 18);
+    sw1.setAttribute("height", 12);
+    sw1.setAttribute("fill", "var(--bar-color)");
+    sw1.setAttribute("stroke", "#caa83a");
+    legend.appendChild(sw1);
+
+    const lab1 = document.createElementNS(svgNs, "text");
+    lab1.setAttribute("x", 24);
+    lab1.setAttribute("y", -3);
+    lab1.setAttribute("font-size", 12);
+    lab1.setAttribute("fill", "#333");
+    lab1.textContent = "Block height";
+    legend.appendChild(lab1);
+
+    const sw2 = document.createElementNS(svgNs, "rect");
+    sw2.setAttribute("x", 160);
+    sw2.setAttribute("y", -12);
+    sw2.setAttribute("width", 18);
+    sw2.setAttribute("height", 12);
+    sw2.setAttribute("fill", "var(--water-color)");
+    legend.appendChild(sw2);
+
+    const lab2 = document.createElementNS(svgNs, "text");
+    lab2.setAttribute("x", 186);
+    lab2.setAttribute("y", -3);
+    lab2.setAttribute("font-size", 12);
+    lab2.setAttribute("fill", "#333");
+    lab2.textContent = `Trapped water total: ${total} units`;
+    legend.appendChild(lab2);
+
+    svg.appendChild(legend);
+
+    return { svg, width: svgWidth, height: svgHeight, total, maxH };
+  }
+
+  // Render wrapper
+  function doRenderFromInputText(text) {
+    const wrap = document.getElementById('svgWrap');
+    wrap.innerHTML = ''; // clear
+    try {
+      const heights = parseInput(text);
+      if (heights.length === 0) {
+        wrap.innerHTML = '<div style="padding:12px;color:#666">No columns to render.</div>';
+        updateStats(0,0,0);
+        return;
+      }
+      const result = renderSVG(heights);
+      wrap.appendChild(result.svg);
+      updateStats(result.total, result.maxH, heights.length);
+    } catch (err) {
+      wrap.innerHTML = `<div style="padding:12px;color:#b00020">Error: ${err.message}</div>`;
+      updateStats(0,0,0);
+    }
+  }
+
+  function updateStats(total, maxH, cols) {
+    document.getElementById('unitsDisplay').textContent = `Units trapped: ${total}`;
+    document.getElementById('maxHeightDisplay').textContent = `Max block height: ${maxH}`;
+    document.getElementById('colsDisplay').textContent = `Columns: ${cols}`;
+  }
+
+  // --------- DOM wiring ---------
+  document.getElementById('renderBtn').addEventListener('click', () => {
+    const txt = document.getElementById('arrInput').value;
+    doRenderFromInputText(txt);
+  });
+
+  document.getElementById('clearBtn').addEventListener('click', () => {
+    document.getElementById('arrInput').value = '';
+    document.getElementById('svgWrap').innerHTML = '';
+    updateStats(0,0,0);
+  });
+
+  // example quick-load buttons
+  document.querySelectorAll('button[data-example]').forEach(b => {
+    b.addEventListener('click', (ev) => {
+      const ex = b.getAttribute('data-example');
+      document.getElementById('arrInput').value = ex;
+      doRenderFromInputText(ex);
+    });
+  });
+
+  // initial render from default value
+  doRenderFromInputText(document.getElementById('arrInput').value);
+  </script>
+</body>
+</html>
